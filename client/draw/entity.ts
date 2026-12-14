@@ -1,4 +1,5 @@
 import {
+  BOX_DRAWING_VALUES,
   connects,
   connections,
   isArrow,
@@ -347,12 +348,17 @@ export interface BoxAttachment {
   arrowIntoBox?: boolean;
 }
 
-const BENDS = new Set([
-  UNICODE.cornerTopLeft,
-  UNICODE.cornerTopRight,
-  UNICODE.cornerBottomRight,
-  UNICODE.cornerBottomLeft,
-]);
+// Corners in every border style (light, rounded, double, heavy).
+const BENDS = new Set(
+  [...BOX_DRAWING_VALUES].filter((glyph) => {
+    const dirs = connections(glyph);
+    return (
+      dirs.size === 2 &&
+      (dirs.has(Direction.UP) || dirs.has(Direction.DOWN)) &&
+      (dirs.has(Direction.LEFT) || dirs.has(Direction.RIGHT))
+    );
+  })
+);
 
 /** Where a corner turns to, given the direction we arrived travelling. */
 function turnFrom(value: string, dir: Direction): Direction | null {

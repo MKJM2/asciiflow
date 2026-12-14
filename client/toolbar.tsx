@@ -1,6 +1,24 @@
 import { ASCII, UNICODE } from "#asciiflow/client/constants";
 import { ExportPanel } from "#asciiflow/client/export";
-import { DrawingId, store, ToolMode, useAppStore } from "#asciiflow/client/store";
+import { BORDER_STYLES } from "#asciiflow/client/characters";
+import { drawBox } from "#asciiflow/client/draw/box";
+import { Box } from "#asciiflow/client/common";
+import {
+  displayChord,
+  SHORTCUT_SECTIONS,
+  toolFor,
+  TOOLS,
+} from "#asciiflow/client/keybindings";
+import { layerToText } from "#asciiflow/client/text_utils";
+import { Vector } from "#asciiflow/client/vector";
+import {
+  DrawingId,
+  PanelId,
+  SHADOW_STYLES,
+  store,
+  ToolMode,
+  useAppStore,
+} from "#asciiflow/client/store";
 import { DrawingStringifier } from "#asciiflow/client/store/drawing_stringifier";
 import {
   Button,
@@ -13,48 +31,6 @@ import styles from "#asciiflow/client/toolbar.module.css";
 import * as React from "react";
 import { useState, useRef, useEffect } from "react";
 import { useHistory } from "react-router";
-
-// ---------------------------------------------------------------------------
-// Which panel owns the second row (singleton — only one at a time)
-// ---------------------------------------------------------------------------
-
-type PanelId = "file" | "export" | "help" | "view" | null;
-
-// Module-level panel state so it survives React Router remounts.
-let _currentPanel: PanelId = null;
-const _panelListeners = new Set<(p: PanelId) => void>();
-function usePanel(): [PanelId, (id: PanelId) => void] {
-  const [panel, _setPanel] = useState<PanelId>(_currentPanel);
-  useEffect(() => {
-    const listener = (p: PanelId) => _setPanel(p);
-    _panelListeners.add(listener);
-    return () => { _panelListeners.delete(listener); };
-  }, []);
-  const setPanel = (id: PanelId) => {
-    _currentPanel = id;
-    _panelListeners.forEach((l) => l(id));
-  };
-  return [panel, setPanel];
-}
-
-// ---------------------------------------------------------------------------
-// Tool definitions
-// ---------------------------------------------------------------------------
-
-const TOOLS: Array<{
-  mode: ToolMode;
-  label: string;
-  testId: string;
-  shortcut: string;
-  color: string;
-}> = [
-  { mode: ToolMode.BOX, label: "box", testId: "tool-boxes", shortcut: "1", color: "var(--color-cyan)" },
-  { mode: ToolMode.SELECT, label: "select", testId: "tool-select---move", shortcut: "2", color: "var(--color-success)" },
-  { mode: ToolMode.FREEFORM, label: "draw", testId: "tool-freeform", shortcut: "3", color: "var(--color-orange)" },
-  { mode: ToolMode.ARROWS, label: "arrow", testId: "tool-arrow", shortcut: "4", color: "var(--color-purple)" },
-  { mode: ToolMode.LINES, label: "line", testId: "tool-line", shortcut: "5", color: "var(--color-accent)" },
-  { mode: ToolMode.TEXT, label: "text", testId: "tool-text", shortcut: "6", color: "var(--color-warning)" },
-];
 
 // Helper: stop all keyboard event propagation so controller doesn't intercept
 function stopKeys(e: React.KeyboardEvent) {
@@ -73,11 +49,9 @@ export function Toolbar() {
   const altPressed = useAppStore((s) => s.altPressed);
   const canvasVersion = useAppStore((s) => s.canvasVersion);
   const isShared = Boolean(route.shareSpec);
-  const [panel, setPanel] = usePanel();
-
-  function togglePanel(id: PanelId) {
-    setPanel(panel === id ? null : id);
-  }
+  const panel = useAppStore((s) => s.panel);
+  const setPanel = store.setPanel;
+  const togglePanel = store.togglePanel;
 
   // Measure the topBar border-box width so the second row can match it.
   const topBarRef = useRef<HTMLDivElement>(null);
@@ -97,11 +71,21 @@ export function Toolbar() {
   // The freeform tool shows its picker in the second row when no panel is open
   const showFreeformPicker =
     !isShared && selectedToolMode === ToolMode.FREEFORM && panel === null;
+  const showBoxStyle =
+    !isShared && selectedToolMode === ToolMode.BOX && panel === null;
 
-  const showSecondRow = panel !== null || showFreeformPicker;
+  const showSecondRow = panel !== null || showFreeformPicker || showBoxStyle;
 
   return (
-    <div className={styles.topBarWrapper}>
+    <div
+      className={styles.topBarWrapper}
+      // Don't leave toolbar buttons focused: space/enter would re-press them
+      // instead of reaching the canvas shortcuts.
+      onMouseUp={() => {
+        const el = document.activeElement as HTMLElement;
+        if (el && el.tagName === "BUTTON") el.blur();
+      }}
+    >
     <div className={styles.topBar} ref={topBarRef}>
       {/* ── Primary row ── */}
       <div className={styles.topRow}>
@@ -142,12 +126,15 @@ export function Toolbar() {
                   style={active ? { color: tool.color } : undefined}
                   onClick={() => {
                     store.setToolMode(tool.mode);
-                    setPanel(null);
+                    if (panel !== "keys") setPanel(null);
                   }}
                   data-testid={tool.testId}
+                  title={`${tool.label} — ${[tool.key, ...(tool.aliases ?? []), tool.digit].filter(Boolean).join(" or ")}`}
                 >
                   {tool.label}
-                  {altPressed && <> <Kbd>{tool.shortcut}</Kbd></>}
+                  <span className={styles.toolKey} aria-hidden>
+                    {altPressed ? tool.digit ?? "" : tool.key}
+                  </span>
                 </button>
               );
             })}
@@ -189,6 +176,12 @@ export function Toolbar() {
 
         <Sep />
 
+        <PanelBtn id="keys" current={panel} onClick={togglePanel}>
+          keys<span className={styles.toolKey} aria-hidden>?</span>
+        </PanelBtn>
+
+        <Sep />
+
         {/* Help — far right */}
         <PanelBtn id="help" current={panel} onClick={togglePanel}>
           help
@@ -206,9 +199,149 @@ export function Toolbar() {
           {panel === "help" && <HelpContent />}
           {panel === "export" && <ExportPanel drawingId={route} />}
           {panel === "view" && <ViewPanel />}
+          {panel === "keys" && <KeysPanel />}
           {showFreeformPicker && <DrawPanel />}
+          {showBoxStyle && <BoxStylePanel />}
         </div>
       )}
+
+      {!isShared && panel === null && <HintLine />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Keycaps and hint line
+// ---------------------------------------------------------------------------
+
+/** A single key or chord drawn as a terminal-style keycap. */
+function KeyCap({ chord }: { chord: string }) {
+  return <kbd className={styles.keycap}>{displayChord(chord)}</kbd>;
+}
+
+/** Render a hint string, turning `[key]` tokens into keycaps. */
+function HintText({ text }: { text: string }) {
+  const parts = text.split(/(\[[^\]]+\])/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        /^\[.+\]$/.test(part) ? (
+          <KeyCap key={i} chord={part.slice(1, -1)} />
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        )
+      )}
+    </>
+  );
+}
+
+function HintLine() {
+  const showHints = useAppStore((s) => s.showHints);
+  const mode = useAppStore((s) => s.selectedToolMode);
+  const snap = useAppStore((s) => s.snapEnabled);
+  if (!showHints) return null;
+  const tool = toolFor(mode);
+  const snapping = mode === ToolMode.ARROWS || mode === ToolMode.LINES;
+  return (
+    <div className={styles.hintLine} data-testid="hint-line">
+      {tool && <HintText text={tool.hint} />}
+      {snapping && (
+        <>
+          {" · snap "}
+          <span style={{ color: snap ? "var(--color-success)" : "var(--color-danger)" }}>
+            {snap ? "on" : "off"}
+          </span>
+        </>
+      )}
+      <br />
+      <HintText text="hold [space] or [middle-drag] to pan · [?] all shortcuts" />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcut sheet
+// ---------------------------------------------------------------------------
+
+function KeysPanel() {
+  return (
+    <div className={styles.keysPanel} data-testid="keys-panel">
+      {SHORTCUT_SECTIONS.map((section) => (
+        <div key={section.title} className={styles.keysSection}>
+          <div className={styles.keysTitle}>
+            {"\u2500\u2500 "}
+            {section.title}
+            {" \u2500\u2500"}
+          </div>
+          <div className={styles.keysGrid}>
+            {section.rows.map((row) => (
+              <React.Fragment key={row.action}>
+                <span className={styles.keysKeys}>
+                  {row.keys.map((k, i) => (
+                    <React.Fragment key={k}>
+                      {i > 0 && <span className={styles.keysOr}>/</span>}
+                      <KeyCap chord={k} />
+                    </React.Fragment>
+                  ))}
+                </span>
+                <span className={styles.keysAction}>{row.action}</span>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div className={styles.keysFooter}>
+        <HintText text="tool keys pause while typing · [esc] closes" />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Box style — border family and drop shadow, with a live preview
+// ---------------------------------------------------------------------------
+
+const SHADOW_LABELS: Record<string, string> = { "": "none" };
+
+function BoxStylePanel() {
+  const border = useAppStore((s) => s.boxBorder);
+  const shadow = useAppStore((s) => s.boxShadow);
+  const preview = layerToText(
+    drawBox(new Box(new Vector(0, 0), new Vector(5, 2)), border, shadow)
+  );
+  return (
+    <div className={styles.boxStylePanel}>
+      <pre className={styles.boxPreview} aria-hidden>{preview}</pre>
+      <div className={styles.boxStyleRows}>
+        <div>
+          <span className={styles.viewLabel}>border </span>
+          {BORDER_STYLES.map((style) => (
+            <button
+              key={style}
+              className={[styles.choiceBtn, style === border ? styles.choiceBtnActive : ""].join(" ")}
+              onClick={() => store.setBoxBorder(style)}
+              data-testid={`border-${style}`}
+            >
+              {style === border ? `[${style}]` : ` ${style} `}
+            </button>
+          ))}
+          <KeyCap chord="shift+b" />
+        </div>
+        <div>
+          <span className={styles.viewLabel}>shadow </span>
+          {SHADOW_STYLES.map((s) => (
+            <button
+              key={s || "none"}
+              className={[styles.choiceBtn, s === shadow ? styles.choiceBtnActive : ""].join(" ")}
+              onClick={() => store.setBoxShadow(s)}
+              data-testid={`shadow-${s || "none"}`}
+            >
+              {s === shadow ? `[${SHADOW_LABELS[s] ?? s}]` : ` ${SHADOW_LABELS[s] ?? s} `}
+            </button>
+          ))}
+          <KeyCap chord="shift+s" />
+        </div>
+      </div>
     </div>
   );
 }
@@ -273,6 +406,8 @@ function Sep() {
 function ViewPanel() {
   const darkMode = useAppStore((s) => s.darkMode);
   const showGrid = useAppStore((s) => s.showGrid);
+  const snapEnabled = useAppStore((s) => s.snapEnabled);
+  const showHints = useAppStore((s) => s.showHints);
   const canvasVersion = useAppStore((s) => s.canvasVersion);
   const zoom = store.currentCanvas.zoom;
   const zoomPct = Math.round(zoom * 100);
@@ -303,6 +438,27 @@ function ViewPanel() {
         onClick={() => store.setShowGrid(!showGrid)}
       >
         {showGrid ? "hide" : "show"}
+      </ActionBtn>
+      <span className={styles.sep}>{"\u2502"}</span>
+      <span className={styles.viewLabel}>
+        snap: <span className={styles.viewValue}>{snapEnabled ? "on" : "off"}</span>
+      </span>
+      <ActionBtn
+        color="var(--color-purple)"
+        onClick={() => store.setSnapEnabled(!snapEnabled)}
+        data-testid="snap-toggle"
+      >
+        {snapEnabled ? "disable" : "enable"}
+      </ActionBtn>
+      <span className={styles.sep}>{"\u2502"}</span>
+      <span className={styles.viewLabel}>
+        hints: <span className={styles.viewValue}>{showHints ? "on" : "off"}</span>
+      </span>
+      <ActionBtn
+        color="var(--color-accent)"
+        onClick={() => store.setShowHints(!showHints)}
+      >
+        {showHints ? "hide" : "show"}
       </ActionBtn>
       <span className={styles.sep}>{"\u2502"}</span>
       <span className={styles.viewLabel}>
@@ -350,7 +506,7 @@ function DrawPanel() {
     <div className={styles.drawPanel}>
       <div>
         <span className={styles.drawHint}>
-          drawing with <strong style={{ color: "var(--color-orange)" }}>{freeformCharacter}</strong> {"\u2502"} press any key to change
+          drawing with <strong style={{ color: "var(--color-orange)" }}>{freeformCharacter}</strong> {"\u2502"} press any non-tool key to change
         </span>
         {" "}
         <button
@@ -405,7 +561,7 @@ function HelpContent() {
         <span style={{ color: "var(--color-cyan)" }}>box</span>
         <span>drag corner to corner</span>
         <span style={{ color: "var(--color-success)" }}>select</span>
-        <span>drag to resize/move. <Kbd>{cmd}+c</Kbd>/<Kbd>{cmd}+v</Kbd> copy/paste, <Kbd>delete</Kbd> erase, <Kbd>shift</Kbd> force select</span>
+        <span>drag a corner or edge to resize, the inside to move. <Kbd>{cmd}+c</Kbd>/<Kbd>{cmd}+v</Kbd> copy/paste, <Kbd>delete</Kbd> erase, <Kbd>shift</Kbd> force select</span>
         <span style={{ color: "var(--color-orange)" }}>draw</span>
         <span>freeform. press any key to change character</span>
         <span style={{ color: "var(--color-purple)" }}>arrow / line</span>
@@ -432,8 +588,8 @@ function HelpContent() {
             <span>redo</span>
           </>
         )}
-        <span><Kbd>alt</Kbd></span>
-        <span>show tool shortcuts</span>
+        <span><Kbd>?</Kbd></span>
+        <span>all keyboard shortcuts</span>
       </div>
       <div className={styles.helpDivider} />
       <div className={styles.helpSection}>links</div>

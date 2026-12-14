@@ -7,7 +7,7 @@ import {
   ToolMode,
   useAppStore,
 } from "#asciiflow/client/store/index";
-import { textToLayer } from "#asciiflow/client/text_utils";
+import { layerToText, textToLayer } from "#asciiflow/client/text_utils";
 import { Vector } from "#asciiflow/client/vector";
 import { assert } from "chai";
 
@@ -29,6 +29,11 @@ function reset() {
       exportConfig: {},
       localDrawingIds: [],
       darkMode: false,
+      showHints: true,
+      snapEnabled: true,
+      boxBorder: "light",
+      boxShadow: "",
+      panel: null,
       canvasVersion: 0,
     },
     true
@@ -59,5 +64,60 @@ describe("DrawBox snapping", () => {
     const c = store.currentCanvas.committed;
     assert.equal(c.get(new Vector(2, 1)), "┤"); // edge became a junction
     assert.equal(c.get(new Vector(1, 1)), "─"); // line still there, connected
+  });
+});
+
+describe("DrawBox styles", () => {
+  beforeEach(() => {
+    reset();
+    store.currentCanvas.committed = textToLayer("");
+  });
+
+  function drawn(style: string, shadow = "") {
+    store.setBoxBorder(style as any);
+    store.setBoxShadow(shadow);
+    const tool = store.currentTool;
+    tool.start(new Vector(0, 0), {});
+    tool.move(new Vector(3, 2), {});
+    tool.end();
+    return layerToText(store.currentCanvas.committed);
+  }
+
+  it("draws double, heavy and rounded borders", () => {
+    assert.equal(drawn("double"), "╔══╗\n║  ║\n╚══╝");
+    store.currentCanvas.committed = textToLayer("");
+    assert.equal(drawn("heavy"), "┏━━┓\n┃  ┃\n┗━━┛");
+    store.currentCanvas.committed = textToLayer("");
+    assert.equal(drawn("rounded"), "╭──╮\n│  │\n╰──╯");
+  });
+
+  it("draws a DOS-style drop shadow right and below", () => {
+    assert.equal(drawn("light", "▒"), "┌──┐ \n│  │▒\n└──┘▒\n ▒▒▒▒");
+  });
+
+  it("does not let the shadow overwrite existing drawing", () => {
+    store.currentCanvas.committed = textToLayer("    \n    x");
+    assert.equal(drawn("light", "█"), "┌──┐ \n│  │x\n└──┘█\n ████");
+  });
+
+  it("tidies junctions in the box's own family", () => {
+    // A light line ending on a double box's edge makes a double junction.
+    store.currentCanvas.committed = textToLayer("\n──");
+    store.setBoxBorder("double");
+    const tool = store.currentTool;
+    tool.start(new Vector(2, 0), {});
+    tool.move(new Vector(4, 2), {});
+    tool.end();
+    assert.equal(store.currentCanvas.committed.get(new Vector(2, 1)), "╣");
+  });
+
+  it("skips junction snapping when snapping is off", () => {
+    store.currentCanvas.committed = textToLayer("\n──");
+    store.setSnapEnabled(false);
+    const tool = store.currentTool;
+    tool.start(new Vector(2, 0), {});
+    tool.move(new Vector(4, 2), {});
+    tool.end();
+    assert.equal(store.currentCanvas.committed.get(new Vector(2, 1)), "│");
   });
 });

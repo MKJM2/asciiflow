@@ -4,7 +4,9 @@ import {
   connects,
   disconnect,
 } from "#asciiflow/client/characters";
+import { Box } from "#asciiflow/client/common";
 import { UNICODE } from "#asciiflow/client/constants";
+import { findBox } from "#asciiflow/client/draw/entity";
 import { Direction } from "#asciiflow/client/direction";
 import { AbstractDrawFunction } from "#asciiflow/client/draw/function";
 import { line } from "#asciiflow/client/draw/utils";
@@ -38,6 +40,13 @@ export class DrawLine extends AbstractDrawFunction {
       return;
     }
     const layer = new Layer();
+    const userEnd = this.endPosition;
+    const attach = this.isArrow && store.snapEnabled
+      ? snapArrowEnd(store.currentCanvas.committed, this.startPosition, userEnd)
+      : null;
+    if (attach) {
+      this.endPosition = attach.end;
+    }
     // Try to infer line orientation.
     const characters = UNICODE;
     const startContext = cellContext(
@@ -59,9 +68,10 @@ export class DrawLine extends AbstractDrawFunction {
       (endContext.leftup && endContext.rightup) ||
       (endContext.leftdown && endContext.rightdown);
 
-    const horizontalFirst =
-      (horizontalStart || verticalEnd) !==
-      (modifierKeys.ctrl || modifierKeys.shift);
+    const horizontalFirst = attach
+      ? attach.horizontalFirst
+      : (horizontalStart || verticalEnd) !==
+        (modifierKeys.ctrl || modifierKeys.shift);
 
     layer.setFrom(line(this.startPosition, this.endPosition, horizontalFirst));
 
@@ -116,9 +126,13 @@ export class DrawLine extends AbstractDrawFunction {
       );
     }
 
-    layer.setFrom(snap(layer, store.currentCanvas.committed));
+    if (store.snapEnabled) {
+      layer.setFrom(snap(layer, store.currentCanvas.committed));
+    }
 
     store.currentCanvas.setScratchLayer(layer);
+    // Keep the raw pointer position so the next move re-evaluates the snap.
+    this.endPosition = userEnd;
   }
 
   end() {
@@ -134,4 +148,35 @@ export class DrawLine extends AbstractDrawFunction {
   getCursor() {
     return "crosshair";
   }
+}
+
+/**
+ * Arrow autosnap: if the arrow would end on or inside a box, end it just
+ * outside the box edge facing the start, with the last segment perpendicular
+ * to that edge so the head points into the box. Returns null when there's no
+ * box under the end, or when the start is inside the same box.
+ */
+export function snapArrowEnd(
+  committed: Layer,
+  start: Vector,
+  end: Vector
+): { end: Vector; horizontalFirst: boolean; box: Box } | null {
+  const box = findBox(committed, end);
+  if (!box || box.contains(start)) {
+    return null;
+  }
+  const clamp = (v: number, lo: number, hi: number) =>
+    hi < lo ? Math.round((lo + hi) / 2) : Math.max(lo, Math.min(hi, v));
+  const y = clamp(end.y, box.top() + 1, box.bottom() - 1);
+  const x = clamp(end.x, box.left() + 1, box.right() - 1);
+  if (start.x < box.left()) {
+    return { end: new Vector(box.left() - 1, y), horizontalFirst: false, box };
+  }
+  if (start.x > box.right()) {
+    return { end: new Vector(box.right() + 1, y), horizontalFirst: false, box };
+  }
+  if (start.y < box.top()) {
+    return { end: new Vector(x, box.top() - 1), horizontalFirst: true, box };
+  }
+  return { end: new Vector(x, box.bottom() + 1), horizontalFirst: true, box };
 }

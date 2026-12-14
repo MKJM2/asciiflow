@@ -143,7 +143,7 @@ export function snap(
         const neighbour = stateAt(position.add(direction));
         return isBoxDrawing(neighbour) && connects(neighbour, direction.opposite());
       });
-      const glyph = connectionGlyph(dirs);
+      const glyph = connectionGlyph(dirs, value);
       if (glyph && glyph !== value) {
         layer.set(position, glyph);
       }

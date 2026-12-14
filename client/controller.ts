@@ -1,6 +1,14 @@
 import * as constants from "#asciiflow/client/constants";
 import { snapZoom } from "#asciiflow/client/font";
-import { store, IModifierKeys, ToolMode } from "#asciiflow/client/store";
+import { BORDER_STYLES } from "#asciiflow/client/characters";
+import { findBox } from "#asciiflow/client/draw/entity";
+import { toolForDigitCode, toolForKey } from "#asciiflow/client/keybindings";
+import {
+  store,
+  IModifierKeys,
+  SHADOW_STYLES,
+  ToolMode,
+} from "#asciiflow/client/store";
 import { Vector } from "#asciiflow/client/vector";
 import { screenToCell, setCanvasCursor } from "#asciiflow/client/view";
 
@@ -37,8 +45,16 @@ export class Controller {
   private dragOrigin: Vector;
   private dragOriginCell: Vector;
   private lastMoveCell: Vector;
+  /** Space is held: pointer drags pan instead of drawing. */
+  private spaceHeld = false;
+  /** Tool to return to after typing into a box finishes. */
+  private returnTool: ToolMode = null;
 
   startDraw(position: Vector, e: EventWithModifierKeys) {
+    if (this.spaceHeld || store.toolMode() === ToolMode.HAND) {
+      this.startDrag(position);
+      return;
+    }
     this.mode = Mode.DRAW;
     store.currentTool.start(screenToCell(position), getModifierKeys(e));
   }
@@ -47,11 +63,15 @@ export class Controller {
     this.mode = Mode.DRAG;
     this.dragOrigin = position;
     this.dragOriginCell = store.currentCanvas.offset;
+    setCanvasCursor("grabbing");
   }
 
   endAll() {
     if (this.mode === Mode.DRAW) {
       store.currentTool.end();
+    }
+    if (this.mode === Mode.DRAG) {
+      setCanvasCursor(this.spaceHeld ? "grab" : this.toolCursor());
     }
     // Cleanup state.
     this.mode = Mode.NONE;
@@ -86,25 +106,10 @@ export class Controller {
 
     if (event.altKey) {
       store.setAltPressed(true);
-      if (event.keyCode === "1".charCodeAt(0)) {
-        store.setToolMode(ToolMode.BOX);
-        event.preventDefault();
-      } else if (event.keyCode === "2".charCodeAt(0)) {
-        store.setToolMode(ToolMode.SELECT);
-        event.preventDefault();
-      } else if (event.keyCode === "3".charCodeAt(0)) {
-        store.setToolMode(ToolMode.FREEFORM);
-        event.preventDefault();
-      } else if (event.keyCode === "4".charCodeAt(0)) {
-        store.setToolMode(ToolMode.ARROWS);
-        event.preventDefault();
-      } else if (event.keyCode === "5".charCodeAt(0)) {
-        store.setToolMode(ToolMode.LINES);
-        event.preventDefault();
-      } else if (event.keyCode === "6".charCodeAt(0)) {
-        store.setToolMode(ToolMode.TEXT);
-        event.preventDefault();
-      }
+    }
+    if (this.handleShortcut(event)) {
+      event.preventDefault();
+      return;
     }
     if (event.ctrlKey || event.metaKey) {
       // Copy (Ctrl+C), Cut (Ctrl+X), and Paste (Ctrl+V) are handled by
@@ -166,6 +171,177 @@ export class Controller {
     if (!event.altKey) {
       store.setAltPressed(false);
     }
+    if (event.key === " " && this.spaceHeld) {
+      this.spaceHeld = false;
+      if (this.mode !== Mode.DRAG) setCanvasCursor(this.toolCursor());
+    }
+  }
+
+  /** Window lost focus: forget held keys so nothing sticks. */
+  handleBlur() {
+    store.setAltPressed(false);
+    if (this.spaceHeld) {
+      this.spaceHeld = false;
+      setCanvasCursor(this.toolCursor());
+    }
+  }
+
+  private toolCursor() {
+    return store.currentTool.getCursor(
+      this.lastMoveCell ?? new Vector(0, 0),
+      {}
+    );
+  }
+
+  selectTool(mode: ToolMode) {
+    this.returnTool = null;
+    store.setToolMode(mode);
+    // A tool pick closes contextual panels, but leave the shortcut sheet open
+    // so people can try keys while reading it.
+    if (store.panel !== "keys") store.setPanel(null);
+    setCanvasCursor(this.toolCursor());
+  }
+
+  /**
+   * Start typing a label inside the box at `cell`. Returns false if there's
+   * no box there. Escape returns to the tool that was active before.
+   */
+  typeIntoBox(cell: Vector): boolean {
+    if (store.toolMode() === undefined) return false;
+    const box = findBox(store.currentCanvas.committed, cell);
+    if (!box || box.bottom() - box.top() < 2 || box.right() - box.left() < 2) {
+      return false;
+    }
+    const previous = store.toolMode();
+    store.setToolMode(ToolMode.TEXT);
+    this.returnTool = previous === ToolMode.TEXT ? null : previous;
+    store.textTool.startInBox(box);
+    return true;
+  }
+
+  handleDoubleClick(position: Vector) {
+    const mode = store.toolMode();
+    if (mode === ToolMode.SELECT || mode === ToolMode.BOX || mode === ToolMode.HAND) {
+      this.typeIntoBox(screenToCell(position));
+    }
+  }
+
+  /**
+   * Global keyboard shortcuts (see keybindings.ts). Returns true if the event
+   * was consumed. While the text tool has a live cursor, bare keys type, so
+   * only modifier chords and Escape are handled here.
+   */
+  private handleShortcut(event: KeyboardEvent): boolean {
+    const mod = event.ctrlKey || event.metaKey;
+    const typing = store.isTyping;
+
+    if (event.key === "Escape") {
+      if (store.panel) {
+        store.setPanel(null);
+        return true;
+      }
+      if (typing) {
+        store.textTool.cleanup();
+        if (this.returnTool != null) {
+          const back = this.returnTool;
+          this.returnTool = null;
+          store.setToolMode(back);
+        }
+        return true;
+      }
+      if (store.toolMode() === ToolMode.SELECT) {
+        store.selectTool.cleanup();
+        return true;
+      }
+      return false;
+    }
+
+    if (mod && !event.altKey) {
+      const canvas = store.currentCanvas;
+      if (event.key === "=" || event.key === "+") {
+        canvas.setZoom(snapZoom(Math.min(canvas.zoom * 1.25, 5)));
+        return true;
+      }
+      if (event.key === "-" || event.key === "_") {
+        canvas.setZoom(snapZoom(Math.max(canvas.zoom / 1.25, 0.2)));
+        return true;
+      }
+      if (event.key === "0") {
+        canvas.resetZoom();
+        return true;
+      }
+      if (event.key === "'") {
+        store.setShowGrid(!store.showGrid);
+        return true;
+      }
+      return false;
+    }
+
+    if (typing) return false;
+
+    if (event.altKey && event.shiftKey && event.code === "KeyD") {
+      store.setDarkMode(!store.darkMode);
+      return true;
+    }
+    if (event.altKey) {
+      const tool = toolForDigitCode(event.code);
+      if (tool) {
+        this.selectTool(tool.mode);
+        return true;
+      }
+      return false;
+    }
+    if (mod) return false;
+
+    if (event.key === " ") {
+      if (!this.spaceHeld) {
+        this.spaceHeld = true;
+        if (this.mode !== Mode.DRAG) setCanvasCursor("grab");
+      }
+      return true;
+    }
+    if (event.key === "?") {
+      store.togglePanel("keys");
+      return true;
+    }
+    if (event.key === "!") {
+      store.currentCanvas.recenter();
+      return true;
+    }
+    if (event.key === "s") {
+      store.setSnapEnabled(!store.snapEnabled);
+      return true;
+    }
+    if (event.key === "S") {
+      const i = SHADOW_STYLES.indexOf(store.boxShadow);
+      store.setBoxShadow(SHADOW_STYLES[(i + 1) % SHADOW_STYLES.length]);
+      return true;
+    }
+    if (event.key === "B") {
+      const i = BORDER_STYLES.indexOf(store.boxBorder);
+      store.setBoxBorder(BORDER_STYLES[(i + 1) % BORDER_STYLES.length]);
+      return true;
+    }
+    if (event.key === "Enter" && store.toolMode() === ToolMode.SELECT) {
+      const selection = store.selectTool.selectBox;
+      if (selection) {
+        const centre = new Vector(
+          Math.floor((selection.left() + selection.right()) / 2),
+          Math.floor((selection.top() + selection.bottom()) / 2)
+        );
+        return this.typeIntoBox(centre);
+      }
+      return false;
+    }
+
+    // Single-key tool shortcuts. Case-sensitive, so shift+letter still sets
+    // the freeform brush to an uppercase character.
+    const tool = toolForKey(event.key);
+    if (tool && store.toolMode() !== undefined) {
+      this.selectTool(tool.mode);
+      return true;
+    }
+    return false;
   }
 
   public handleMove(position: Vector, e: EventWithModifierKeys) {
@@ -177,7 +353,7 @@ export class Controller {
     }
 
     // Update the cursor pointer, depending on the draw function.
-    if (!moveCell.equals(this.lastMoveCell)) {
+    if (!moveCell.equals(this.lastMoveCell) && this.mode !== Mode.DRAG && !this.spaceHeld) {
       setCanvasCursor(
         store.currentTool.getCursor(moveCell, getModifierKeys(e))
       );
@@ -233,6 +409,7 @@ export class InputController {
       onPointerCancel: this.handlePointerUp,
       onPointerLeave: this.handlePointerLeave,
       onAuxClick: this.handleAuxClick,
+      onDoubleClick: this.handleDoubleClick,
     };
   }
 
@@ -306,6 +483,10 @@ export class InputController {
       this.controller.endAll();
       this.resetMultiTouch();
     }
+  };
+
+  handleDoubleClick = (e: React.MouseEvent<any>) => {
+    this.controller.handleDoubleClick(Vector.fromPointerEvent(e as any));
   };
 
   // Suppress middle-click paste (X11 primary selection) on Linux.

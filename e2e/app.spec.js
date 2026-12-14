@@ -431,39 +431,120 @@ test("draw box, export, and copy to clipboard", async ({ page, context }) => {
 
 test("alt+number switches tools", async ({ page }) => {
   await page.goto("/");
-
-  // Click on the canvas to ensure focus is within #root for keyboard events
   await clickCell(page, 0, 0);
 
-  // alt+1 = BOX(1), alt+2 = SELECT(2), alt+3 = FREEFORM(3),
-  // alt+4 = ARROWS(6), alt+5 = LINES(4), alt+6 = TEXT(7)
+  // Toolbar order: 1 select, 2 box, 3 arrow, 4 line, 5 draw, 6 text, 7 erase.
+  const expected = { 1: 2, 2: 1, 3: 6, 4: 4, 5: 3, 6: 7, 7: 9 };
+  for (const [digit, mode] of Object.entries(expected)) {
+    await page.keyboard.press(`Alt+${digit}`);
+    expect(await page.evaluate(() => window.__asciiflow__.getToolMode())).toBe(mode);
+  }
+});
 
-  let mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(1); // BOX
+// ---------------------------------------------------------------------------
+// Excalidraw-style single-key shortcuts
+// ---------------------------------------------------------------------------
 
-  await page.keyboard.press("Alt+6");
-  mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(7); // TEXT
+const getMode = (page) => page.evaluate(() => window.__asciiflow__.getToolMode());
 
-  await page.keyboard.press("Alt+2");
-  mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(2); // SELECT
+test("letter shortcuts switch tools without clicking the canvas first", async ({ page }) => {
+  await page.goto("/");
+  // No click: shortcuts must work straight after load.
+  const expected = { v: 2, h: 8, r: 1, a: 6, l: 4, p: 3, d: 3, t: 7, e: 9, 1: 2, 2: 1 };
+  for (const [key, mode] of Object.entries(expected)) {
+    await page.keyboard.press(key);
+    expect(await getMode(page)).toBe(mode);
+  }
+});
 
-  await page.keyboard.press("Alt+3");
-  mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(3); // FREEFORM
+test("toolbar shows each tool's shortcut key", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByTestId("tool-select---move")).toHaveText("selectv");
+  await expect(page.getByTestId("tool-boxes")).toHaveText("boxr");
+  await expect(page.getByTestId("hint-line")).toContainText("all shortcuts");
+});
 
-  await page.keyboard.press("Alt+4");
-  mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(6); // ARROWS
+test("? opens the shortcut sheet and esc closes it", async ({ page }) => {
+  await page.goto("/");
+  await page.keyboard.press("?");
+  await expect(page.getByTestId("keys-panel")).toBeVisible();
+  await expect(page.getByTestId("keys-panel")).toContainText("toggle snapping");
+  // Tool keys still work with the sheet open, and it stays open.
+  await page.keyboard.press("a");
+  expect(await getMode(page)).toBe(6);
+  await expect(page.getByTestId("keys-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("keys-panel")).toHaveCount(0);
+});
 
-  await page.keyboard.press("Alt+5");
-  mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(4); // LINES
+test("letters type text instead of switching tools while typing", async ({ page }) => {
+  await page.goto("/");
+  await page.keyboard.press("t");
+  await clickCell(page, 0, 0);
+  await page.keyboard.type("var");
+  expect(await getMode(page)).toBe(7); // still TEXT
+  await page.keyboard.press("Enter");
+  expect(await getCommittedText(page)).toBe("var");
+  await page.keyboard.press("Escape"); // stop typing
+  await page.keyboard.press("v");
+  expect(await getMode(page)).toBe(2);
+});
 
-  await page.keyboard.press("Alt+1");
-  mode = await page.evaluate(() => window.__asciiflow__.getToolMode());
-  expect(mode).toBe(1); // BOX
+test("space+drag pans instead of drawing", async ({ page }) => {
+  await page.goto("/");
+  await clickCell(page, 0, 0);
+  const before = await page.evaluate(() => window.__asciiflow__.getOffset());
+  await page.keyboard.down("Space");
+  await drag(page, 0, 0, 10, 5);
+  await page.keyboard.up("Space");
+  const after = await page.evaluate(() => window.__asciiflow__.getOffset());
+  expect(after.x).not.toBe(before.x);
+  expect(await getCommittedSize(page)).toBe(0);
+});
+
+test("double-clicking a box types into it; esc returns to the tool", async ({ page }) => {
+  await page.goto("/");
+  await drag(page, -4, -2, 4, 2); // box tool is the default
+  await page.keyboard.press("v");
+  await page.mouse.dblclick(...Object.values(await cellToPixel(page, 0, 0)));
+  expect(await page.evaluate(() => window.__asciiflow__.isTyping())).toBe(true);
+  await page.keyboard.type("hi");
+  await page.keyboard.press("Escape");
+  expect(await getMode(page)).toBe(2); // back to select
+  const lines = (await getCommittedText(page)).split("\n");
+  expect(lines[2]).toContain("│ hi");
+});
+
+test("dragging a box corner with select resizes it", async ({ page }) => {
+  await page.goto("/");
+  await drag(page, 0, 0, 3, 2);
+  await page.keyboard.press("v");
+  await drag(page, 3, 2, 6, 4); // bottom-right corner out by (3, 2)
+  expect(await getCommittedText(page)).toBe(
+    ["┌─────┐", "│     │", "│     │", "│     │", "└─────┘"].join("\n")
+  );
+});
+
+test("box style keys: shift+b cycles border, shift+s cycles shadow", async ({ page }) => {
+  await page.goto("/");
+  await page.keyboard.press("r");
+  await page.keyboard.press("Shift+B"); // light -> rounded
+  await page.keyboard.press("Shift+B"); // -> double
+  await page.keyboard.press("Shift+S"); // none -> ░
+  await drag(page, 0, 0, 3, 2);
+  expect(await getCommittedText(page)).toBe("╔══╗ \n║  ║░\n╚══╝░\n ░░░░");
+});
+
+test("s toggles arrow autosnap", async ({ page }) => {
+  await page.goto("/");
+  await drag(page, 4, -2, 8, 2); // box
+  await page.keyboard.press("a");
+  await drag(page, -4, 0, 6, 0); // arrow dropped inside the box
+  expect(await getCommittedText(page)).toContain("────►│");
+  expect(await page.evaluate(() => window.__asciiflow__.getSnapEnabled())).toBe(true);
+  await page.keyboard.press("s");
+  expect(await page.evaluate(() => window.__asciiflow__.getSnapEnabled())).toBe(false);
+  await expect(page.getByTestId("hint-line")).toContainText("snap off");
 });
 
 // ---------------------------------------------------------------------------

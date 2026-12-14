@@ -22,6 +22,13 @@ import {
 } from "#asciiflow/client/draw/entity";
 import { AbstractDrawFunction } from "#asciiflow/client/draw/function";
 import { DrawMove } from "#asciiflow/client/draw/move";
+import {
+  BoxResize,
+  isCornerHandle,
+  ResizeHandle,
+  resizeCursor,
+  resizeHandleAt,
+} from "#asciiflow/client/draw/resize";
 import { line } from "#asciiflow/client/draw/utils";
 import { Layer, LayerView } from "#asciiflow/client/layer";
 import { snap } from "#asciiflow/client/snap";
@@ -68,6 +75,10 @@ export class DrawSelect extends AbstractDrawFunction {
     moved: boolean;
   };
 
+  // Dragging a box corner (or a styled edge) resizes the box.
+  private resize: BoxResize;
+  private resizeEnd: Vector;
+
   // When the selection is a single box, we move it with line reflow.
   private activeBox: Box;
   private attachments: BoxAttachment[] = [];
@@ -75,6 +86,27 @@ export class DrawSelect extends AbstractDrawFunction {
   start(position: Vector, modifierKeys: IModifierKeys) {
     const committed = store.currentCanvas.committed;
     const value = committed.get(position);
+
+    // Box corner (or an edge the legacy line mover can't handle) → resize.
+    // (Not when the box is part of a bigger selection: then the group moves.)
+    const handle = !modifierKeys.shift && this.resizeHandle(committed, position);
+    const inGroup =
+      handle &&
+      this.selectedCells.length > 0 &&
+      this.inSelection(position) &&
+      !(this.activeBox && sameBox(this.activeBox, handle.box));
+    if (handle && !inGroup) {
+      this.resize = new BoxResize(
+        committed,
+        handle.box,
+        handle.handle,
+        position,
+        store.snapEnabled
+      );
+      this.resizeEnd = position;
+      store.currentCanvas.setSelection(handle.box);
+      return;
+    }
 
     // Drag the existing selection if grabbing inside it.
     if (
@@ -145,7 +177,11 @@ export class DrawSelect extends AbstractDrawFunction {
   }
 
   move(position: Vector, modifierKeys: IModifierKeys = {}) {
-    if (this.lineReshape != null) {
+    if (this.resize != null) {
+      this.resizeEnd = position;
+      store.currentCanvas.setScratchLayer(this.resize.layerFor(position));
+      store.currentCanvas.setSelection(this.resize.resized(position));
+    } else if (this.lineReshape != null) {
       this.reshapeTip(position, modifierKeys);
     } else if (this.dragStart != null) {
       this.moveDrag(position);
@@ -157,7 +193,16 @@ export class DrawSelect extends AbstractDrawFunction {
   }
 
   end() {
-    if (this.lineReshape != null) {
+    if (this.resize != null) {
+      const box = this.resize.resized(this.resizeEnd);
+      store.currentCanvas.commitScratch();
+      this.resize = null;
+      // Keep the resized box selected, ready to move or resize again.
+      this.selectedCells = cellsInBox(store.currentCanvas.committed, box);
+      this.selectBox = box;
+      this.activeBox = box;
+      store.currentCanvas.setSelection(box);
+    } else if (this.lineReshape != null) {
       if (this.lineReshape.moved) {
         store.currentCanvas.commitScratch();
       } else {
@@ -198,6 +243,26 @@ export class DrawSelect extends AbstractDrawFunction {
   }
 
   // -- selection helpers ----------------------------------------------------
+
+  /**
+   * A resize handle under `position`: any box corner, or a box edge that the
+   * legacy DrawMove can't drag (styled borders, junctions). Plain light ─/│
+   * edges stay with DrawMove, which also stretches attached lines.
+   */
+  private resizeHandle(
+    committed: Layer,
+    position: Vector
+  ): { box: Box; handle: ResizeHandle } | null {
+    const value = committed.get(position);
+    if (!isBoxDrawing(value)) return null;
+    const box = findBox(committed, position);
+    const handle = box && resizeHandleAt(box, position);
+    if (!handle) return null;
+    const legacyEdge =
+      value === UNICODE.lineHorizontal || value === UNICODE.lineVertical;
+    if (!isCornerHandle(handle) && legacyEdge) return null;
+    return { box, handle };
+  }
 
   /** Resolve the entity under a position into a set of cells, if any. */
   private entityAt(committed: Layer, position: Vector): Vector[] | null {
@@ -355,6 +420,10 @@ export class DrawSelect extends AbstractDrawFunction {
 
   getCursor(position: Vector, modifierKeys: IModifierKeys) {
     const committed = store.currentCanvas.committed;
+    const handle = this.resizeHandle(committed, position);
+    if (handle) {
+      return resizeCursor(handle.handle);
+    }
     if (this.selectedCells.length > 0 && this.inSelection(position)) {
       return "move";
     }
@@ -404,6 +473,7 @@ export class DrawSelect extends AbstractDrawFunction {
     this.activeBox = null;
     this.attachments = [];
     this.lineReshape = null;
+    this.resize = null;
     this.moveTool = null;
     this.dragStart = null;
     this.dragEnd = null;
@@ -437,4 +507,8 @@ function dedupe(cells: Vector[]): Vector[] {
     }
   }
   return result;
+}
+
+function sameBox(a: Box, b: Box) {
+  return a.topLeft().equals(b.topLeft()) && a.bottomRight().equals(b.bottomRight());
 }

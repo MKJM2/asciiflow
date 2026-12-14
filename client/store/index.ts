@@ -1,4 +1,6 @@
 import { DrawBox } from "#asciiflow/client/draw/box";
+import { DrawErase } from "#asciiflow/client/draw/erase";
+import { DrawHand } from "#asciiflow/client/draw/hand";
 import { DrawFreeform } from "#asciiflow/client/draw/freeform";
 import { IDrawFunction } from "#asciiflow/client/draw/function";
 import { DrawLine } from "#asciiflow/client/draw/line";
@@ -12,6 +14,7 @@ import {
   IStringifier,
   JSONStringifier,
 } from "#asciiflow/common/stringifiers";
+import { BorderStyle } from "#asciiflow/client/characters";
 import { create } from "zustand";
 
 export enum ToolMode {
@@ -21,7 +24,15 @@ export enum ToolMode {
   ARROWS = 6,
   LINES = 4,
   TEXT = 7,
+  HAND = 8,
+  ERASE = 9,
 }
+
+/** Drop-shadow fill for boxes; "" means no shadow. */
+export const SHADOW_STYLES = ["", "░", "▒", "▓", "█"];
+
+/** Which panel owns the toolbar's second row (only one at a time). */
+export type PanelId = "file" | "export" | "help" | "view" | "keys" | null;
 
 export interface IModifierKeys {
   shift?: boolean;
@@ -137,6 +148,13 @@ export interface AppState {
   localDrawingIds: DrawingId[];
   darkMode: boolean;
   showGrid: boolean;
+  showHints: boolean;
+  snapEnabled: boolean;
+  boxBorder: BorderStyle;
+  boxShadow: string;
+
+  // Open toolbar panel (not persisted)
+  panel: PanelId;
 
   // Bumped whenever a CanvasStore mutates, so React can re-render.
   canvasVersion: number;
@@ -168,6 +186,11 @@ function initialState(): AppState {
         window.matchMedia("(prefers-color-scheme: dark)").matches
     ),
     showGrid: readPersistent("showGrid", true),
+    showHints: readPersistent("showHints", true),
+    snapEnabled: readPersistent("snapEnabled", true),
+    boxBorder: readPersistent<BorderStyle>("boxBorder", "light"),
+    boxShadow: readPersistent("boxShadow", ""),
+    panel: null,
     canvasVersion: 0,
   };
 }
@@ -190,6 +213,8 @@ const arrowTool = new DrawLine(true);
 const selectTool = new DrawSelect();
 const freeformTool = new DrawFreeform();
 const textTool = new DrawText();
+const handTool = new DrawHand();
+const eraseTool = new DrawErase();
 const nullTool = new DrawNull();
 
 // ---------------------------------------------------------------------------
@@ -238,6 +263,8 @@ export const store = {
   selectTool,
   freeformTool,
   textTool,
+  handTool,
+  eraseTool,
   nullTool,
 
   // Route
@@ -291,6 +318,10 @@ export const store = {
       ? textTool
       : mode === ToolMode.SELECT
       ? selectTool
+      : mode === ToolMode.HAND
+      ? handTool
+      : mode === ToolMode.ERASE
+      ? eraseTool
       : nullTool;
   },
 
@@ -337,6 +368,52 @@ export const store = {
   },
   setShowGrid(value: boolean) {
     setPersistent("showGrid", value);
+  },
+
+  // Contextual shortcut hints under the toolbar (persistent)
+  get showHints() {
+    return useAppStore.getState().showHints;
+  },
+  setShowHints(value: boolean) {
+    setPersistent("showHints", value);
+  },
+
+  // Snapping: junction tidying and arrow endpoints attaching to boxes (persistent)
+  get snapEnabled() {
+    return useAppStore.getState().snapEnabled;
+  },
+  setSnapEnabled(value: boolean) {
+    setPersistent("snapEnabled", value);
+  },
+
+  // Box style (persistent)
+  get boxBorder() {
+    return useAppStore.getState().boxBorder;
+  },
+  setBoxBorder(value: BorderStyle) {
+    setPersistent("boxBorder", value);
+  },
+  get boxShadow() {
+    return useAppStore.getState().boxShadow;
+  },
+  setBoxShadow(value: string) {
+    setPersistent("boxShadow", value);
+  },
+
+  // Toolbar panel
+  get panel() {
+    return useAppStore.getState().panel;
+  },
+  setPanel(value: PanelId) {
+    useAppStore.setState({ panel: value });
+  },
+  togglePanel(value: PanelId) {
+    store.setPanel(store.panel === value ? null : value);
+  },
+
+  /** True while the text tool has a live cursor and is consuming keystrokes. */
+  get isTyping() {
+    return store.toolMode() === ToolMode.TEXT && !!textTool.currentPosition;
   },
 
   // Unicode (persistent)

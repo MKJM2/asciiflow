@@ -1,22 +1,61 @@
 import { UNICODE } from "#asciiflow/client/constants";
 import { Direction } from "#asciiflow/client/direction";
 
+/**
+ * Line glyph families. Each family maps a set of connected directions (keyed
+ * UDLR as "1"/"0") to its glyph. "light" is the original asciiflow set and the
+ * fallback when a family lacks a glyph (rounded only has its own corners).
+ */
+export type BorderStyle = "light" | "rounded" | "double" | "heavy";
+
+export const BORDER_STYLES: BorderStyle[] = ["light", "rounded", "double", "heavy"];
+
+// prettier-ignore
+const FAMILY_GLYPHS: Record<BorderStyle, Record<string, string>> = {
+  //        UD    LR    DR    DL    UL    UR    DLR   ULR   UDL   UDR   UDLR
+  light:   { "1100": "│", "0011": "─", "0101": "┌", "0110": "┐", "1010": "┘", "1001": "└", "0111": "┬", "1011": "┴", "1110": "┤", "1101": "├", "1111": "┼" },
+  rounded: { "0101": "╭", "0110": "╮", "1010": "╯", "1001": "╰" },
+  double:  { "1100": "║", "0011": "═", "0101": "╔", "0110": "╗", "1010": "╝", "1001": "╚", "0111": "╦", "1011": "╩", "1110": "╣", "1101": "╠", "1111": "╬" },
+  heavy:   { "1100": "┃", "0011": "━", "0101": "┏", "0110": "┓", "1010": "┛", "1001": "┗", "0111": "┳", "1011": "┻", "1110": "┫", "1101": "┣", "1111": "╋" },
+};
+
+const DIRECTION_ORDER = [Direction.UP, Direction.DOWN, Direction.LEFT, Direction.RIGHT];
+
+function directionKey(dirs: Iterable<Direction>): string {
+  const set = new Set(dirs);
+  return DIRECTION_ORDER.map((d) => (set.has(d) ? "1" : "0")).join("");
+}
+
+function keyDirections(key: string): Direction[] {
+  return DIRECTION_ORDER.filter((_, i) => key[i] === "1");
+}
+
+const FAMILY_OF = new Map<string, BorderStyle>();
+for (const style of BORDER_STYLES) {
+  for (const glyph of Object.values(FAMILY_GLYPHS[style])) {
+    if (!FAMILY_OF.has(glyph)) FAMILY_OF.set(glyph, style);
+  }
+}
+
+/** The border family a glyph belongs to (light for anything else). */
+export function familyOf(value: string): BorderStyle {
+  return FAMILY_OF.get(value) ?? "light";
+}
+
+/** Glyph for exactly `dirs` in `style`, falling back to light; null if none. */
+export function styledGlyph(
+  dirs: Iterable<Direction>,
+  style: BorderStyle = "light"
+): string | null {
+  const key = directionKey(dirs);
+  return FAMILY_GLYPHS[style][key] ?? FAMILY_GLYPHS.light[key] ?? null;
+}
+
+const ARROW_GLYPHS = ["◄", "►", "▲", "▼"];
+
 export const BOX_DRAWING_VALUES = new Set([
-  "┌",
-  "┐",
-  "┘",
-  "└",
-  "─",
-  "│",
-  "┬",
-  "┴",
-  "┤",
-  "├",
-  "┼",
-  "◄",
-  "►",
-  "▲",
-  "▼",
+  ...BORDER_STYLES.flatMap((style) => Object.values(FAMILY_GLYPHS[style])),
+  ...ARROW_GLYPHS,
 ]);
 
 interface IBoxDrawingCharacterInfo {
@@ -24,73 +63,19 @@ interface IBoxDrawingCharacterInfo {
   connectables: Set<Direction>;
 }
 
-const BOX_DRAWING_INFO: { [key: string]: IBoxDrawingCharacterInfo } = {
-  "┌": {
-    connections: new Set([Direction.DOWN, Direction.RIGHT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "┐": {
-    connections: new Set([Direction.DOWN, Direction.LEFT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "┘": {
-    connections: new Set([Direction.UP, Direction.LEFT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "└": {
-    connections: new Set([Direction.UP, Direction.RIGHT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "─": {
-    connections: new Set([Direction.LEFT, Direction.RIGHT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "│": {
-    connections: new Set([Direction.UP, Direction.DOWN]),
-    connectables: new Set(Direction.ALL),
-  },
-  "┬": {
-    connections: new Set([Direction.DOWN, Direction.LEFT, Direction.RIGHT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "┴": {
-    connections: new Set([Direction.UP, Direction.LEFT, Direction.RIGHT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "┤": {
-    connections: new Set([Direction.UP, Direction.DOWN, Direction.LEFT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "├": {
-    connections: new Set([Direction.UP, Direction.DOWN, Direction.RIGHT]),
-    connectables: new Set(Direction.ALL),
-  },
-  "┼": {
-    connections: new Set([
-      Direction.UP,
-      Direction.DOWN,
-      Direction.LEFT,
-      Direction.RIGHT,
-    ]),
-    connectables: new Set(Direction.ALL),
-  },
-  "◄": {
-    connections: new Set([Direction.RIGHT]),
-    connectables: new Set([Direction.RIGHT]),
-  },
-  "►": {
-    connections: new Set([Direction.LEFT]),
-    connectables: new Set([Direction.LEFT]),
-  },
-  "▲": {
-    connections: new Set([Direction.DOWN]),
-    connectables: new Set([Direction.DOWN]),
-  },
-  "▼": {
-    connections: new Set([Direction.UP]),
-    connectables: new Set([Direction.UP]),
-  },
-};
+const BOX_DRAWING_INFO: { [key: string]: IBoxDrawingCharacterInfo } = {};
+for (const style of BORDER_STYLES) {
+  for (const [key, glyph] of Object.entries(FAMILY_GLYPHS[style])) {
+    BOX_DRAWING_INFO[glyph] = {
+      connections: new Set(keyDirections(key)),
+      connectables: new Set(Direction.ALL),
+    };
+  }
+}
+BOX_DRAWING_INFO["◄"] = { connections: new Set([Direction.RIGHT]), connectables: new Set([Direction.RIGHT]) };
+BOX_DRAWING_INFO["►"] = { connections: new Set([Direction.LEFT]), connectables: new Set([Direction.LEFT]) };
+BOX_DRAWING_INFO["▲"] = { connections: new Set([Direction.DOWN]), connectables: new Set([Direction.DOWN]) };
+BOX_DRAWING_INFO["▼"] = { connections: new Set([Direction.UP]), connectables: new Set([Direction.UP]) };
 
 export function connectsDown(value: string): boolean {
   return BOX_DRAWING_INFO[value]?.connections.has(Direction.DOWN);
@@ -133,38 +118,14 @@ export function connections(value: string): Set<Direction> {
   return BOX_DRAWING_INFO[value]?.connections ?? new Set();
 }
 
-// Reverse lookup: the line/junction glyph that connects exactly a given set of
-// directions (used to normalise a cell to match its neighbours). Arrows are
-// excluded; sets of fewer than two directions have no canonical glyph.
-const LINE_GLYPHS = [
-  UNICODE.cornerTopLeft,
-  UNICODE.cornerTopRight,
-  UNICODE.cornerBottomRight,
-  UNICODE.cornerBottomLeft,
-  UNICODE.lineHorizontal,
-  UNICODE.lineVertical,
-  UNICODE.junctionDown,
-  UNICODE.junctionUp,
-  UNICODE.junctionLeft,
-  UNICODE.junctionRight,
-  UNICODE.junctionAll,
-];
-
-function directionKey(dirs: Direction[]): string {
-  return [Direction.UP, Direction.DOWN, Direction.LEFT, Direction.RIGHT]
-    .map((d) => (dirs.indexOf(d) >= 0 ? "1" : "0"))
-    .join("");
-}
-
-const GLYPH_BY_CONNECTIONS = new Map<string, string>(
-  LINE_GLYPHS.map(
-    (glyph) => [directionKey([...connections(glyph)]), glyph] as [string, string]
-  )
-);
-
-/** The glyph connecting exactly `dirs`, or null if there isn't a clean one. */
-export function connectionGlyph(dirs: Direction[]): string | null {
-  return GLYPH_BY_CONNECTIONS.get(directionKey(dirs)) ?? null;
+/**
+ * The glyph connecting exactly `dirs`, or null if there isn't a clean one.
+ * With `like`, the glyph is drawn from that glyph's family (so normalising a
+ * double-line box keeps it double).
+ */
+export function connectionGlyph(dirs: Direction[], like?: string): string | null {
+  if (dirs.length < 2) return null;
+  return styledGlyph(dirs, like ? familyOf(like) : "light");
 }
 
 export function connect(
@@ -180,63 +141,14 @@ export function connect(
   if (connects(value, direction)) {
     return value;
   }
-  if (direction === Direction.UP) {
-    if (value === UNICODE.lineHorizontal) {
-      return UNICODE.junctionUp;
-    }
-    if (value === UNICODE.cornerTopLeft) {
-      return UNICODE.junctionRight;
-    }
-    if (value === UNICODE.cornerTopRight) {
-      return UNICODE.junctionLeft;
-    }
-    if (value === UNICODE.junctionDown) {
-      return UNICODE.junctionAll;
-    }
+  const glyph = isArrow(value)
+    ? null
+    : BOX_DRAWING_INFO[value] &&
+      styledGlyph([...connections(value), direction], familyOf(value));
+  if (!glyph) {
+    throw new Error(`Can't connect ${value} in direction ${direction}`);
   }
-  if (direction === Direction.DOWN) {
-    if (value === UNICODE.lineHorizontal) {
-      return UNICODE.junctionDown;
-    }
-    if (value === UNICODE.cornerBottomLeft) {
-      return UNICODE.junctionRight;
-    }
-    if (value === UNICODE.cornerBottomRight) {
-      return UNICODE.junctionLeft;
-    }
-    if (value === UNICODE.junctionUp) {
-      return UNICODE.junctionAll;
-    }
-  }
-  if (direction === Direction.LEFT) {
-    if (value === UNICODE.lineVertical) {
-      return UNICODE.junctionLeft;
-    }
-    if (value === UNICODE.cornerTopLeft) {
-      return UNICODE.junctionDown;
-    }
-    if (value === UNICODE.cornerBottomLeft) {
-      return UNICODE.junctionUp;
-    }
-    if (value === UNICODE.junctionRight) {
-      return UNICODE.junctionAll;
-    }
-  }
-  if (direction === Direction.RIGHT) {
-    if (value === UNICODE.lineVertical) {
-      return UNICODE.junctionRight;
-    }
-    if (value === UNICODE.cornerTopRight) {
-      return UNICODE.junctionDown;
-    }
-    if (value === UNICODE.cornerBottomRight) {
-      return UNICODE.junctionUp;
-    }
-    if (value === UNICODE.junctionLeft) {
-      return UNICODE.junctionAll;
-    }
-  }
-  throw new Error(`Can't connect ${value} in direction ${direction}`);
+  return glyph;
 }
 
 export function disconnect(
@@ -249,74 +161,10 @@ export function disconnect(
       value
     );
   }
-  if (!connects(value, direction)) {
+  if (!connects(value, direction) || isArrow(value)) {
     return value;
   }
-  if (direction === Direction.UP) {
-    if (value === UNICODE.junctionUp) {
-      return UNICODE.lineHorizontal;
-    }
-    if (value === UNICODE.junctionRight) {
-      return UNICODE.cornerTopLeft;
-    }
-    if (value === UNICODE.junctionLeft) {
-      return UNICODE.cornerTopRight;
-    }
-    if (value === UNICODE.junctionAll) {
-      return UNICODE.junctionDown;
-    }
-  }
-  if (direction === Direction.DOWN) {
-    if (value === UNICODE.junctionDown) {
-      return UNICODE.lineHorizontal;
-    }
-    if (value === UNICODE.junctionRight) {
-      return UNICODE.cornerBottomLeft;
-    }
-    if (value === UNICODE.junctionLeft) {
-      return UNICODE.cornerBottomRight;
-    }
-    if (value === UNICODE.junctionUp) {
-      return UNICODE.junctionDown;
-    }
-    if (value === UNICODE.junctionAll) {
-      return UNICODE.junctionUp;
-    }
-  }
-  if (direction === Direction.LEFT) {
-    if (value === UNICODE.junctionLeft) {
-      return UNICODE.lineVertical;
-    }
-    if (value === UNICODE.junctionDown) {
-      return UNICODE.cornerTopLeft;
-    }
-    if (value === UNICODE.junctionUp) {
-      return UNICODE.cornerBottomLeft;
-    }
-    if (value === UNICODE.junctionRight) {
-      return UNICODE.junctionLeft;
-    }
-    if (value === UNICODE.junctionAll) {
-      return UNICODE.junctionRight;
-    }
-  }
-  if (direction === Direction.RIGHT) {
-    if (value === UNICODE.junctionRight) {
-      return UNICODE.lineVertical;
-    }
-    if (value === UNICODE.junctionDown) {
-      return UNICODE.cornerTopRight;
-    }
-    if (value === UNICODE.junctionUp) {
-      return UNICODE.cornerBottomRight;
-    }
-    if (value === UNICODE.junctionLeft) {
-      return UNICODE.junctionRight;
-    }
-    if (value === UNICODE.junctionAll) {
-      return UNICODE.junctionLeft;
-    }
-  }
-  // There are a few cases where we just can't do this, and that has to be OK.
-  return value;
+  const remaining = [...connections(value)].filter((d) => d !== direction);
+  // A single remaining direction has no glyph; that has to be OK.
+  return connectionGlyph(remaining, value) ?? value;
 }

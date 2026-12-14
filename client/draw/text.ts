@@ -19,6 +19,35 @@ export class DrawText extends AbstractDrawFunction {
     store.currentCanvas.setSelection(new Box(position, position));
   }
 
+  /**
+   * Put the cursor inside `box`, ready to type a label: after the last line of
+   * existing text if there is any, otherwise on the middle row, indented one.
+   */
+  startInBox(box: Box) {
+    const committed = store.currentCanvas.committed;
+    const left = box.left() + 1;
+    const right = box.right() - 1;
+    let lastText: Vector = null;
+    for (let y = box.top() + 1; y <= box.bottom() - 1; y++) {
+      for (let x = left; x <= right; x++) {
+        const value = committed.get(new Vector(x, y));
+        if (value && value !== " ") lastText = new Vector(x, y);
+      }
+    }
+    if (lastText) {
+      // Continue that line; newlines align with where its text starts.
+      let x = lastText.x;
+      while (x > left && committed.get(new Vector(x - 1, lastText.y)) && committed.get(new Vector(x - 1, lastText.y)) !== " ") x--;
+      this.start(new Vector(x, lastText.y));
+      this.currentPosition = lastText.right();
+    } else {
+      const indent = right - left >= 2 ? 1 : 0;
+      const row = box.top() + Math.max(1, Math.floor((box.bottom() - box.top()) / 2));
+      this.start(new Vector(left + indent, row));
+    }
+    store.currentCanvas.setSelection(new Box(this.currentPosition, this.currentPosition));
+  }
+
   getCursor() {
     return "text";
   }
@@ -79,10 +108,18 @@ export class DrawText extends AbstractDrawFunction {
     );
   }
 
+  /**
+   * Commit any pending text and drop the cursor. Runs on tool switch and on
+   * Escape; with no cursor, single-key tool shortcuts work again.
+   */
   cleanup() {
     if (!!this.textLayer) {
       store.currentCanvas.commitScratch();
       this.textLayer = null;
+    }
+    if (this.currentPosition) {
+      this.currentPosition = null;
+      store.currentCanvas.clearSelection();
     }
   }
 }

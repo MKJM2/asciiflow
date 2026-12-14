@@ -29,6 +29,11 @@ function reset() {
       exportConfig: {},
       localDrawingIds: [],
       darkMode: false,
+      showHints: true,
+      snapEnabled: true,
+      boxBorder: "light",
+      boxShadow: "",
+      panel: null,
       canvasVersion: 0,
     },
     true
@@ -54,5 +59,47 @@ describe("DrawLine onto an existing line", () => {
     tool.move(new Vector(0, 1), {}); // draw right onto the middle
     tool.end();
     assert.equal(store.currentCanvas.committed.get(new Vector(0, 1)), "┤");
+  });
+});
+
+describe("Arrow autosnap", () => {
+  beforeEach(() => {
+    reset();
+    store.setToolMode(ToolMode.ARROWS);
+  });
+
+  // Box spanning (4,0)-(8,4).
+  const BOX = ["    ┌───┐", "    │   │", "    │   │", "    │   │", "    └───┘"].join("\n");
+
+  it("ends an arrow dropped inside a box just outside the facing edge", () => {
+    store.currentCanvas.committed = textToLayer(BOX);
+    const tool = store.currentTool;
+    tool.start(new Vector(0, 0), {});
+    tool.move(new Vector(6, 2), {}); // dropped in the middle of the box
+    tool.end();
+    const c = store.currentCanvas.committed;
+    assert.equal(c.get(new Vector(3, 2)), "►"); // head touches the left edge
+    assert.equal(c.get(new Vector(4, 2)), "│"); // border untouched
+    assert.equal(c.get(new Vector(6, 2)), undefined); // nothing inside
+  });
+
+  it("enters from the top when coming from above", () => {
+    store.currentCanvas.committed = textToLayer("\n\n\n" + BOX);
+    const tool = store.currentTool;
+    tool.start(new Vector(6, 0), {});
+    tool.move(new Vector(6, 5), {});
+    tool.end();
+    assert.equal(store.currentCanvas.committed.get(new Vector(6, 2)), "▼");
+    assert.equal(store.currentCanvas.committed.get(new Vector(6, 3)), "─");
+  });
+
+  it("is disabled by the snap toggle", () => {
+    store.currentCanvas.committed = textToLayer(BOX);
+    store.setSnapEnabled(false);
+    const tool = store.currentTool;
+    tool.start(new Vector(0, 2), {});
+    tool.move(new Vector(6, 2), {});
+    tool.end();
+    assert.equal(store.currentCanvas.committed.get(new Vector(6, 2)), "►");
   });
 });

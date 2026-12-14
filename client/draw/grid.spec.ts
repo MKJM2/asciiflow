@@ -38,6 +38,11 @@ function reset() {
       exportConfig: {},
       localDrawingIds: [],
       darkMode: false,
+      showHints: true,
+      snapEnabled: true,
+      boxBorder: "light",
+      boxShadow: "",
+      panel: null,
       canvasVersion: 0,
     },
     true

@@ -42,6 +42,11 @@ function reset() {
       exportConfig: {},
       localDrawingIds: [],
       darkMode: false,
+      showHints: true,
+      snapEnabled: true,
+      boxBorder: "light",
+      boxShadow: "",
+      panel: null,
       canvasVersion: 0,
     },
     true
@@ -251,5 +256,66 @@ describe("DrawSelect", () => {
     assert.equal(committed.get(new Vector(0, 5)), "┌");
     assert.equal(committed.get(new Vector(4, 5)), "┌");
     assert.isNull(committed.get(new Vector(0, 0)));
+  });
+});
+
+describe("DrawSelect corner resize", () => {
+  beforeEach(reset);
+
+  it("resizes a box by dragging its bottom-right corner", () => {
+    setCommitted("┌───┐", "│ x │", "└───┘");
+    tool.start(new Vector(4, 2), {});
+    tool.move(new Vector(7, 4));
+    tool.end();
+    assert.equal(
+      text(),
+      ["┌──────┐", "│ x    │", "│      │", "│      │", "└──────┘"].join("\n")
+    );
+  });
+
+  it("resizes from the top-left corner, keeping the opposite corner fixed", () => {
+    setCommitted("     ", " ┌──┐", " │  │", " └──┘");
+    tool.start(new Vector(1, 1), {});
+    tool.move(new Vector(0, 0));
+    tool.end();
+    assert.equal(text(), ["┌───┐", "│   │", "│   │", "└───┘"].join("\n"));
+  });
+
+  it("never collapses or flips past the opposite corner", () => {
+    setCommitted("┌──┐", "│  │", "└──┘");
+    tool.start(new Vector(3, 2), {});
+    tool.move(new Vector(-5, -5));
+    tool.end();
+    assert.equal(text(), ["┌┐", "└┘"].join("\n"));
+  });
+
+  it("keeps a styled border and its shadow", () => {
+    setCommitted("╔══╗ ", "║  ║▒", "╚══╝▒", " ▒▒▒▒");
+    tool.start(new Vector(3, 2), {});
+    tool.move(new Vector(5, 3));
+    tool.end();
+    assert.equal(
+      text(),
+      ["╔════╗ ", "║    ║▒", "║    ║▒", "╚════╝▒", " ▒▒▒▒▒▒"].join("\n")
+    );
+  });
+
+  it("drags a styled edge on one axis", () => {
+    setCommitted("┏━━┓", "┃  ┃", "┗━━┛");
+    tool.start(new Vector(3, 1), {}); // right edge
+    tool.move(new Vector(5, 3)); // only x counts
+    tool.end();
+    assert.equal(text(), ["┏━━━━┓", "┃    ┃", "┗━━━━┛"].join("\n"));
+  });
+
+  it("keeps an attached line joined when the edge stays put", () => {
+    setCommitted("┌──┐   ", "│  ├──►", "└──┘   ");
+    tool.start(new Vector(0, 2), {}); // bottom-left corner
+    tool.move(new Vector(0, 3));
+    tool.end();
+    assert.equal(
+      text(),
+      ["┌──┐   ", "│  ├──►", "│  │   ", "└──┘   "].join("\n")
+    );
   });
 });
